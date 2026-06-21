@@ -1,0 +1,258 @@
+{
+    "name": "3_Tradeoff_Analysis",
+    "nodes": [
+        {
+            "parameters": {},
+            "type": "n8n-nodes-base.executeWorkflowTrigger",
+            "typeVersion": 1,
+            "position": [
+                0,
+                0
+            ],
+            "id": "trigger",
+            "name": "Trigger"
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "https://{{ $env.SUPABASE_PROJECT_ID }}.supabase.co/functions/v1/db-proxy",
+                "sendHeader": true,
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "X-DB-PROXY-SECRET",
+                            "value": "Jamm1ng!"
+                        }
+                    ]
+                },
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "={ \"operation\": \"read_listing_snapshots\", \"snapshot_ids\": {{ JSON.stringify($json.selectedListingIds) }} }"
+            },
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.1,
+            "position": [
+                200,
+                0
+            ],
+            "id": "supabase-get-snapshots",
+            "name": "Get Listing Snapshots"
+        },
+        {
+            "parameters": {
+                "url": "https://places.googleapis.com/v1/places:searchNearby",
+                "method": "POST",
+                "authentication": "genericCredentialType",
+                "genericAuthType": "headerAuth",
+                "sendBody": true,
+                "contentType": "json",
+                "bodyParameters": {
+                    "parameters": [
+                        {
+                            "name": "includedTypes",
+                            "value": "['gym', 'supermarket', 'restaurant', 'park']"
+                        },
+                        {
+                            "name": "locationRestriction",
+                            "value": "={{ {'circle': {'center': {'latitude': $json.lat, 'longitude': $json.lng}, 'radius': 1000}} }}"
+                        }
+                    ]
+                },
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "X-Goog-Api-Key",
+                            "value": "={{ $env.GOOGLE_MAPS_API_KEY }}"
+                        },
+                        {
+                            "name": "X-Goog-FieldMask",
+                            "value": "places.displayName,places.types,places.distanceMeters"
+                        }
+                    ]
+                }
+            },
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.1,
+            "position": [
+                450,
+                -100
+            ],
+            "id": "google-places-enrich",
+            "name": "Enrich: Nearby Amenities"
+        },
+        {
+            "parameters": {
+                "url": "https://www.googleapis.com/customsearch/v1",
+                "method": "GET",
+                "sendQuery": true,
+                "queryParameters": {
+                    "parameters": [
+                        {
+                            "name": "q",
+                            "value": "={{ 'site:reddit.com Toronto renting ' + $json.address }}"
+                        },
+                        {
+                            "name": "key",
+                            "value": "={{ $env.GOOGLE_SEARCH_API_KEY }}"
+                        },
+                        {
+                            "name": "cx",
+                            "value": "={{ $env.GOOGLE_CX }}"
+                        }
+                    ]
+                }
+            },
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.1,
+            "position": [
+                450,
+                100
+            ],
+            "id": "reddit-search-enrich",
+            "name": "Enrich: Reddit Sentiment"
+        },
+        {
+            "parameters": {
+                "jsCode": "const listing = $input.item.json;\n// We need to handle multiple items from the swarm inputs carefully.\n// Since this runs per-listing, we can use $node prefix to grab the related results.\n\nlet amenities = [];\ntry {\n  const placesData = $node[\"Enrich: Nearby Amenities\"].all().find(n => n.json.id === listing.id);\n  amenities = (placesData?.json.places || []).map(p => ({ \n    name: p.displayName.text, \n    type: p.types[0] \n  }));\n} catch (e) {}\n\nlet sentiment = 'No recent discussions found.';\ntry {\n  const searchData = $node[\"Enrich: Reddit Sentiment\"].all().find(n => n.json.id === listing.id);\n  if (searchData?.json.items) {\n    sentiment = searchData.json.items.map(i => i.snippet).join(' | ').substring(0, 500);\n  }\n} catch (e) {}\n\nreturn {\n  ...listing,\n  full_enrichment: {\n    amenities,\n    community_sentiment: sentiment\n  }\n};"
+            },
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                700,
+                0
+            ],
+            "id": "merge-swarm-data",
+            "name": "Merge Full Enrichment"
+        },
+        {
+            "parameters": {
+                "promptType": "define",
+                "text": "Identify the best option and explain the trade-offs between these rental listings.",
+                "options": {
+                    "systemMessage": "You are the 'Toronto Rental Strategist'. Compare the provided listing snapshots carefully.\n\nUSER PREFERENCES:\n{{ JSON.stringify($('Trigger').item.json.currentPreferences) }}\n\nDATA:\n{{ JSON.stringify($input.all().map(i => i.json)) }}\n\nOUTPUT REQUIRED:\nReturn a JSON object with:\n1. recommended_id: The ID of the winner.\n2. narrative: A 2-3 paragraph explanation of the choice and trade-offs.\n3. matrix: An array of objects each containing {id, score (1-10), pro, con}."
+                }
+            },
+            "type": "@n8n/n8n-nodes-langchain.agent",
+            "typeVersion": 1.6,
+            "position": [
+                950,
+                0
+            ],
+            "id": "analyst-agent",
+            "name": "Analytical Expert Agent"
+        },
+        {
+            "parameters": {
+                "modelName": "models/gemini-1.5-pro",
+                "options": {
+                    "temperature": 0.3
+                }
+            },
+            "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+            "typeVersion": 1,
+            "position": [
+                950,
+                -200
+            ],
+            "id": "gemini-model-tradeoff",
+            "name": "Gemini Model (Tradeoff)"
+        },
+        {
+            "parameters": {
+                "jsCode": "const report = $input.item.json;\nconst trigger = $('Trigger').item.json;\n\nreturn {\n  type: \"tradeoff_report\",\n  agent_message: report.narrative.substring(0, 150) + \"...\",\n  data: {\n    recommended_id: report.recommended_id,\n    narrative: report.narrative,\n    matrix: report.matrix\n  }\n};"
+            },
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                1200,
+                0
+            ],
+            "id": "output-formatter",
+            "name": "Final Report Formatter"
+        }
+    ],
+    "connections": {
+        "Trigger": {
+            "main": [
+                [
+                    {
+                        "node": "Get Listing Snapshots",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Get Listing Snapshots": {
+            "main": [
+                [
+                    {
+                        "node": "Enrich: Nearby Amenities",
+                        "type": "main",
+                        "index": 0
+                    },
+                    {
+                        "node": "Enrich: Reddit Sentiment",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Enrich: Nearby Amenities": {
+            "main": [
+                [
+                    {
+                        "node": "Merge Full Enrichment",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Enrich: Reddit Sentiment": {
+            "main": [
+                [
+                    {
+                        "node": "Merge Full Enrichment",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Merge Full Enrichment": {
+            "main": [
+                [
+                    {
+                        "node": "Analytical Expert Agent",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Gemini Model (Tradeoff)": {
+            "ai_languageModel": [
+                [
+                    {
+                        "node": "Analytical Expert Agent",
+                        "type": "ai_languageModel",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Analytical Expert Agent": {
+            "main": [
+                [
+                    {
+                        "node": "Final Report Formatter",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    }
+}

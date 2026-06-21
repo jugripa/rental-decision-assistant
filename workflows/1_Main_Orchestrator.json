@@ -1,0 +1,251 @@
+{
+    "name": "1_Main_Orchestrator",
+    "nodes": [
+        {
+            "parameters": {
+                "httpMethod": "POST",
+                "path": "agent",
+                "responseMode": "lastNode",
+                "options": {}
+            },
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 2,
+            "position": [
+                0,
+                0
+            ],
+            "id": "webhook-trigger",
+            "name": "Webhook"
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "string": [
+                        {
+                            "value1": "={{ $json.headers.authorization }}",
+                            "operation": "equal",
+                            "value2": "Bearer {{ $env.N8N_SECRET_TOKEN }}"
+                        }
+                    ]
+                }
+            },
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                220,
+                0
+            ],
+            "id": "auth-check",
+            "name": "Auth Check"
+        },
+        {
+            "parameters": {
+                "mode": "rules",
+                "rules": {
+                    "values": [
+                        {
+                            "value1": "={{ $json.body.mode }}",
+                            "operation": "equal",
+                            "value2": "chat",
+                            "output": 0
+                        },
+                        {
+                            "value1": "={{ $json.body.mode }}",
+                            "operation": "equal",
+                            "value2": "search",
+                            "output": 1
+                        },
+                        {
+                            "value1": "={{ $json.body.mode }}",
+                            "operation": "equal",
+                            "value2": "load_more",
+                            "output": 1
+                        },
+                        {
+                            "value1": "={{ $json.body.mode }}",
+                            "operation": "equal",
+                            "value2": "compare",
+                            "output": 2
+                        }
+                    ]
+                }
+            },
+            "type": "n8n-nodes-base.switch",
+            "typeVersion": 3,
+            "position": [
+                450,
+                0
+            ],
+            "id": "router",
+            "name": "Router"
+        },
+        {
+            "parameters": {
+                "promptType": "define",
+                "text": "={{ $json.body.message }}",
+                "options": {
+                    "systemMessage": "You are the Toronto Rental Strategist. Your goal is to guide the user to find their perfect rental.\n\nCONTEXT:\nUser ID: {{ $json.body.userId }}\nSession ID: {{ $json.body.sessionId }}\nCurrent Preferences: {{ $json.body.currentPreferences }}\n\nINSTRUCTIONS:\n1. If the user has NOT provided enough criteria (Price, Location, Beds), ask qualifying questions.\n2. Do NOT hallucinate listings. Only discuss preferences.\n3. If the user says 'Search' or provides all criteria, output a special token 'ready_to_search' in your response."
+                }
+            },
+            "type": "@n8n/n8n-nodes-langchain.agent",
+            "typeVersion": 1.6,
+            "position": [
+                750,
+                -100
+            ],
+            "id": "agent-chat",
+            "name": "Agent (Chat)"
+        },
+        {
+            "parameters": {
+                "modelName": "models/gemini-1.5-pro",
+                "options": {
+                    "temperature": 0.7
+                }
+            },
+            "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+            "typeVersion": 1,
+            "position": [
+                750,
+                -300
+            ],
+            "id": "gemini-model",
+            "name": "Google Gemini Model"
+        },
+        {
+            "parameters": {
+                "workflowId": "2_Search_Feed",
+                "mode": "each"
+            },
+            "type": "n8n-nodes-base.executeWorkflow",
+            "typeVersion": 1,
+            "position": [
+                750,
+                100
+            ],
+            "id": "exec-search",
+            "name": "Exec: Search Feed"
+        },
+        {
+            "parameters": {
+                "workflowId": "3_Tradeoff_Analysis",
+                "mode": "each"
+            },
+            "type": "n8n-nodes-base.executeWorkflow",
+            "typeVersion": 1,
+            "position": [
+                750,
+                300
+            ],
+            "id": "exec-tradeoff",
+            "name": "Exec: Tradeoff"
+        },
+        {
+            "parameters": {
+                "respondWith": "json",
+                "responseBody": "={{ $json }}"
+            },
+            "type": "n8n-nodes-base.respondToWebhook",
+            "typeVersion": 1,
+            "position": [
+                1100,
+                0
+            ],
+            "id": "response",
+            "name": "Respond"
+        }
+    ],
+    "connections": {
+        "Webhook": {
+            "main": [
+                [
+                    {
+                        "node": "Auth Check",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Auth Check": {
+            "main": [
+                [
+                    {
+                        "node": "Router",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Router": {
+            "main": [
+                [
+                    {
+                        "node": "Agent (Chat)",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Exec: Search Feed",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Exec: Tradeoff",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Google Gemini Model": {
+            "ai_languageModel": [
+                [
+                    {
+                        "node": "Agent (Chat)",
+                        "type": "ai_languageModel",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Agent (Chat)": {
+            "main": [
+                [
+                    {
+                        "node": "Respond",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Exec: Search Feed": {
+            "main": [
+                [
+                    {
+                        "node": "Respond",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Exec: Tradeoff": {
+            "main": [
+                [
+                    {
+                        "node": "Respond",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    }
+}

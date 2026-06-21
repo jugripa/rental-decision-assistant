@@ -1,0 +1,415 @@
+{
+    "name": "2_Search_Feed",
+    "nodes": [
+        {
+            "parameters": {},
+            "type": "n8n-nodes-base.executeWorkflowTrigger",
+            "typeVersion": 1,
+            "position": [
+                -200,
+                0
+            ],
+            "id": "trigger",
+            "name": "Execute Workflow Trigger"
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "https://{{ $env.SUPABASE_PROJECT_ID }}.supabase.co/functions/v1/db-proxy",
+                "sendHeader": true,
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "X-DB-PROXY-SECRET",
+                            "value": "Jamm1ng!"
+                        }
+                    ]
+                },
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "={ \"operation\": \"get_session_listings\", \"session_id\": \"{{ $json.sessionId }}\" }"
+            },
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.1,
+            "position": [
+                0,
+                0
+            ],
+            "id": "supabase-read-cache",
+            "name": "Supabase: Read Cache"
+        },
+        {
+            "parameters": {
+                "jsCode": "const trigger = $('Execute Workflow Trigger').item.json;\nconst cacheNode = $input.item.json;\n\n// Expecting a flat array of listings from get_session_listings\nconst cachedListings = Array.isArray(cacheNode) ? cacheNode : [];\nconst requestedPage = trigger.page || 1;\nconst batchSize = 3;\n\nconst neededTotal = requestedPage * batchSize;\nconst hasEnough = cachedListings.length >= neededTotal;\n\nreturn {\n  needsScrape: !hasEnough,\n  currentInventory: cachedListings,\n  neededTotal: neededTotal,\n  scraperPage: Math.floor(cachedListings.length / 20) + 1\n};"
+            },
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                200,
+                0
+            ],
+            "id": "check-inventory",
+            "name": "Check Inventory Level"
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "boolean": [
+                        {
+                            "value1": "={{ $json.needsScrape }}",
+                            "operation": "equal",
+                            "value2": true
+                        }
+                    ]
+                }
+            },
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                400,
+                0
+            ],
+            "id": "needs-scrape-if",
+            "name": "Needs Scrape?"
+        },
+        {
+            "parameters": {
+                "jsCode": "const logic = $('Check Inventory Level').item.json;\nconst scraperPage = logic.scraperPage || 1;\nconst prefs = $('Execute Workflow Trigger').item.json.currentPreferences || {};\nconst priceMax = prefs.budget_max || 3000;\n\nconst pageSegment = scraperPage > 1 ? `/page-${scraperPage}` : '';\nconst url = `https://www.kijiji.ca/b-apartments-condos/city-of-toronto${pageSegment}/c37l1700273?price=__${priceMax}`;\n\nreturn {\n  start_urls: [{ url: url }],\n  startUrls: [{ url: url }],\n  maxItems: 20,\n  scraperPage: scraperPage\n};"
+            },
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                600,
+                -150
+            ],
+            "id": "build-query-v2",
+            "name": "Build Kijiji Query"
+        },
+        {
+            "parameters": {
+                "operation": "Run actor and get dataset",
+                "actorId": "MNvbrlygIpkAhfcxZ",
+                "customBody": "={{ $json }}"
+            },
+            "type": "@apify/n8n-nodes-apify.apify",
+            "typeVersion": 1,
+            "position": [
+                800,
+                -150
+            ],
+            "id": "apify-node",
+            "name": "Apify: Kijiji Scraper"
+        },
+        {
+            "parameters": {
+                "jsCode": "return $input.all().map(item => {\n  const raw = item.json;\n  return {\n    id: raw.id || 'unknown',\n    title: raw.title || 'Rental Listing',\n    description: raw.description || '',\n    address: raw.location_address || raw.address || 'Toronto, ON',\n    rent: raw.price_amount ? raw.price_amount / 100 : (raw.price || 0),\n    url: raw.kijiji_url || raw.url,\n    images: raw.image_urls || raw.images || [],\n    lat: raw.latitude,\n    lng: raw.longitude,\n    specs: {\n      bed: raw.bedrooms,\n      bath: raw.bathrooms\n    }\n  };\n});"
+            },
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                1000,
+                -150
+            ],
+            "id": "normalize-v2",
+            "name": "Normalize Listings"
+        },
+        {
+            "parameters": {
+                "promptType": "define",
+                "text": "={{ JSON.stringify($input.all().map(i => i.json)) }}",
+                "options": {
+                    "systemMessage": "Rank these listings based on these user preferences: {{ $('Execute Workflow Trigger').item.json.currentPreferences }}. Output JSON array with id, relevance_score (0-100), and relevance_reason."
+                }
+            },
+            "type": "@n8n/n8n-nodes-langchain.agent",
+            "typeVersion": 1.6,
+            "position": [
+                1200,
+                -150
+            ],
+            "id": "ranker-agent",
+            "name": "Relevance Ranker"
+        },
+        {
+            "parameters": {
+                "modelName": "models/gemini-1.5-pro",
+                "options": {
+                    "temperature": 0.1
+                }
+            },
+            "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+            "typeVersion": 1,
+            "position": [
+                1200,
+                -350
+            ],
+            "id": "gemini-model-ranker",
+            "name": "Gemini Model (Ranker)"
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "https://{{ $env.SUPABASE_PROJECT_ID }}.supabase.co/functions/v1/db-proxy",
+                "sendHeader": true,
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "X-DB-PROXY-SECRET",
+                            "value": "Jamm1ng!"
+                        }
+                    ]
+                },
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "={ \"operation\": \"upsert_listings\", \"session_id\": \"{{ $('Execute Workflow Trigger').item.json.sessionId }}\", \"listings\": {{ JSON.stringify($node[\"Relevance Ranker\"].all().map(i => i.json)) }} }"
+            },
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.1,
+            "position": [
+                1400,
+                -150
+            ],
+            "id": "supabase-update-cache",
+            "name": "Supabase: Update Cache"
+        },
+        {
+            "parameters": {
+                "jsCode": "const inventoryState = $('Check Inventory Level').item.json;\nconst trigger = $('Execute Workflow Trigger').item.json;\n\nlet finalInventory = [];\nif (inventoryState.needsScrape) {\n    // If we scraped, the Update Cache node or Ranker node has the new stuff.\n    // We'll join old inventory with the newly ranked items.\n    const newItems = $('Relevance Ranker').all().map(i => i.json);\n    const oldItems = inventoryState.currentInventory || [];\n    finalInventory = [...oldItems, ...newItems];\n} else {\n    finalInventory = inventoryState.currentInventory || [];\n}\n\nconst page = trigger.page || 1;\nconst batchSize = 3;\nconst start = (page - 1) * batchSize;\n\nreturn finalInventory.slice(start, start + batchSize);"
+            },
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                1600,
+                0
+            ],
+            "id": "batcher-slicer",
+            "name": "Batcher & Slicer"
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "https://{{ $env.SUPABASE_PROJECT_ID }}.supabase.co/functions/v1/db-proxy",
+                "sendHeader": true,
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "X-DB-PROXY-SECRET",
+                            "value": "Jamm1ng!"
+                        }
+                    ]
+                },
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "={ \"operation\": \"read_neighborhood_stats\", \"neighborhood_name\": \"{{ $json.address }}\" }"
+            },
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.1,
+            "position": [
+                1800,
+                0
+            ],
+            "id": "supabase-safety-v2",
+            "name": "Supabase: Safety"
+        },
+        {
+            "parameters": {
+                "url": "https://maps.googleapis.com/maps/api/distancematrix/json",
+                "method": "GET",
+                "sendQuery": true,
+                "queryParameters": {
+                    "parameters": [
+                        {
+                            "name": "origins",
+                            "value": "={{ $json.lat && $json.lng ? $json.lat + ',' + $json.lng : $json.address }}"
+                        },
+                        {
+                            "name": "destinations",
+                            "value": "={{ $('Execute Workflow Trigger').item.json.currentPreferences.work_location }}"
+                        },
+                        {
+                            "name": "mode",
+                            "value": "transit"
+                        },
+                        {
+                            "name": "key",
+                            "value": "={{ $env.GOOGLE_MAPS_API_KEY }}"
+                        }
+                    ]
+                }
+            },
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.1,
+            "position": [
+                2000,
+                0
+            ],
+            "id": "google-maps-commute",
+            "name": "Google Maps: Commute"
+        },
+        {
+            "parameters": {
+                "jsCode": "const item = $input.item.json;\nconst rent = item.rent;\nconst commuteCost = 156; // TTC Default\nconst utils = 100; // Est\n\nitem.enrichment = {\n  true_cost: rent + commuteCost + utils,\n  confidence: 'High'\n};\n\nreturn item;"
+            },
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                2200,
+                0
+            ],
+            "id": "calc-cost-v2",
+            "name": "Calc True Cost"
+        }
+    ],
+    "connections": {
+        "Execute Workflow Trigger": {
+            "main": [
+                [
+                    {
+                        "node": "Supabase: Read Cache",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Supabase: Read Cache": {
+            "main": [
+                [
+                    {
+                        "node": "Check Inventory Level",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Check Inventory Level": {
+            "main": [
+                [
+                    {
+                        "node": "Needs Scrape?",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Needs Scrape?": {
+            "main": [
+                [
+                    {
+                        "node": "Build Kijiji Query",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Batcher & Slicer",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Build Kijiji Query": {
+            "main": [
+                [
+                    {
+                        "node": "Apify: Kijiji Scraper",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Apify: Kijiji Scraper": {
+            "main": [
+                [
+                    {
+                        "node": "Normalize Listings",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Normalize Listings": {
+            "main": [
+                [
+                    {
+                        "node": "Relevance Ranker",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Relevance Ranker": {
+            "main": [
+                [
+                    {
+                        "node": "Supabase: Update Cache",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Supabase: Update Cache": {
+            "main": [
+                [
+                    {
+                        "node": "Batcher & Slicer",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Batcher & Slicer": {
+            "main": [
+                [
+                    {
+                        "node": "Supabase: Safety",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Supabase: Safety": {
+            "main": [
+                [
+                    {
+                        "node": "Google Maps: Commute",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Google Maps: Commute": {
+            "main": [
+                [
+                    {
+                        "node": "Calc True Cost",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Gemini Model (Ranker)": {
+            "ai_languageModel": [
+                [
+                    {
+                        "node": "Relevance Ranker",
+                        "type": "ai_languageModel",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    }
+}
